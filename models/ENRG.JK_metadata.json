@@ -1,0 +1,23 @@
+{
+  "ticker": "ENRG.JK",
+  "feature_names": [
+    "Open",
+    "High",
+    "Low",
+    "Volume",
+    "daily_return",
+    "ma_7",
+    "ma_30",
+    "rolling_volatility",
+    "momentum",
+    "sentiment_score"
+  ],
+  "train_size": 2374,
+  "test_size": 594,
+  "saved_at": "2026-03-07T15:05:51.890575",
+  "models": [
+    "LinearRegression",
+    "RandomForest",
+    "GradientBoosting"
+  ]
+}

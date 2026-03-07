@@ -1,0 +1,23 @@
+{
+  "ticker": "XOM",
+  "feature_names": [
+    "Open",
+    "High",
+    "Low",
+    "Volume",
+    "daily_return",
+    "ma_7",
+    "ma_30",
+    "rolling_volatility",
+    "momentum",
+    "sentiment_score"
+  ],
+  "train_size": 2190,
+  "test_size": 548,
+  "saved_at": "2026-03-07T11:43:02.183159",
+  "models": [
+    "LinearRegression",
+    "RandomForest",
+    "GradientBoosting"
+  ]
+}
