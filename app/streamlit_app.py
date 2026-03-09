@@ -22,6 +22,7 @@ import sys
 import warnings
 import pandas as pd
 import numpy as np
+from datetime import datetime 
 """
 streamlit_app.py
 ================
@@ -134,11 +135,15 @@ if "data_loaded"    not in st.session_state: st.session_state.data_loaded     = 
 # ─────────────────────────────────────────────────────────
 @st.cache_data(show_spinner=False, ttl=3600)
 def load_stock(ticker: str) -> tuple:
-    """Load data saham dan informasi perusahaan (cached 1 jam)."""
-    loader = StockDataLoader(ticker)
-    data   = loader.fetch(use_cache=True)
-    info   = loader.get_company_info()
-    stats  = loader.get_statistics()
+    # Buat loader dengan end_date otomatis hari ini
+    loader = StockDataLoader(ticker, end_date=datetime.now().strftime('%Y-%m-%d'))
+    
+    # Ambil data. Jika user baru saja klik "Clear Cache", 
+    # Streamlit akan menjalankan fungsi ini lagi.
+    data = loader.fetch(use_cache=True) 
+    
+    info = loader.get_company_info()
+    stats = loader.get_statistics()
     return data, info, stats
 
 
@@ -208,6 +213,7 @@ def render_sidebar() -> str:
         # Tombol load data
         st.markdown("---")
         if st.button("🔄 Load / Refresh Data", use_container_width=True):
+            # 1. Bersihkan cache Streamlit
             st.cache_data.clear()
             st.session_state.data_loaded = False
             st.session_state.pred_results = None
@@ -219,15 +225,22 @@ def render_sidebar() -> str:
 
         # Konfigurasi
         st.sidebar.markdown("### ⚙️ Pengaturan")
-        
+
         # Pilihan Engine AI
         ai_engine_options = ["Groq (Llama-3)", "Google Gemini (Flash)"]
+        # Gunakan nilai di session_state sebagai sumber kebenaran,
+        # default pertama kali: Groq supaya konsisten dengan tampilan.
+        current_engine = st.session_state.get("ai_engine", "groq")
+        default_index = 0 if current_engine == "groq" else 1
+
         selected_engine = st.sidebar.selectbox(
             "Model AI (Generative)",
             options=ai_engine_options,
-            index=0 if st.session_state.get("ai_engine", "gemini") == "gemini" else 1,
+            index=default_index,
             help="Pilih otak AI yang akan memberikan laporan analisis harian."
         )
+
+        # Simpan kembali pilihan user dalam bentuk kode mesin yang konsisten
         st.session_state["ai_engine"] = "groq" if "Groq" in selected_engine else "gemini"
 
         use_sentiment = st.sidebar.checkbox("Gunakan Custom ML (Sentimen Indo)", value=True, help="Gabungkan prediksi harga teknikal dengan Machine Learning teks berita lokal berbahasa Indonesia.")
@@ -270,8 +283,11 @@ def render_sidebar() -> str:
 # ─────────────────────────────────────────────────────────
 def page_overview(ticker: str, stock_df: pd.DataFrame, stats: dict, company_info: dict) -> None:
     """Render halaman Dashboard Overview."""
+    last_date_obj = stock_df.index[-1]
+    date_stock = last_date_obj.strftime('%d %B %Y')
+    
     st.title(f"📊 Dashboard Overview — {ticker}")
-    st.markdown(f"**{company_info.get('name', ticker)}** | Sektor: {company_info.get('sector', 'Oil & Gas')}")
+    st.markdown(f"**{company_info.get('name', ticker)}** | Sektor: {company_info.get('sector', 'Oil & Gas')} | **Tanggal Data: {date_stock}**")
     st.markdown("---")
 
     # Header harga
