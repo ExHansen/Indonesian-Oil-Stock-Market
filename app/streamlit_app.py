@@ -162,8 +162,9 @@ def load_news(ticker: str) -> tuple:
         if GNEWS_API_KEY and GNEWS_API_KEY != "your_gnews_api_key_here":
             # Gunakan query yang relevan untuk ticker ini
             queries = get_news_queries_for_ticker(ticker)
-            with st.spinner(f"🔍 Mencari berita untuk {ticker} ({len(queries)} query)..."):
-                df_news = fetcher.fetch_all_queries(queries=queries)
+            with st.spinner(f"🔍 Mencari berita (7 hari terakhir) untuk {ticker} ({len(queries)} query + global geopolitik)..."):
+                # Ambil maksimal 50 berita gabungan (GNews + NewsData.io) dalam 7 hari terakhir
+                df_news = fetcher.fetch_all_queries(queries=queries, days_back=7, max_total=50)
         else:
             df_news = generate_sample_news(60)
 
@@ -584,10 +585,10 @@ def page_berita(ticker: str, news_df: pd.DataFrame, daily_sentiment: pd.DataFram
         st.write("##") # alignment
         if st.button("🔎 Cari & Terjemahkan", use_container_width=True):
             if search_query:
-                with st.spinner(f"Mencari berita '{search_query}'..."):
+                with st.spinner(f"Mencari berita '{search_query}' (7 hari terakhir, max 50)..."):
                     fetcher = NewsFetcher()
-                    # Cari berita (max 50)
-                    new_articles = fetcher.fetch_by_query(search_query, max_results=50)
+                    # Cari berita gabungan (GNews + NewsData.io) max 50 dalam 7 hari
+                    new_articles = fetcher.fetch_custom_news(search_query, days_back=7, max_results=50)
                     
                     if new_articles:
                         # Auto-translate
@@ -603,7 +604,7 @@ def page_berita(ticker: str, news_df: pd.DataFrame, daily_sentiment: pd.DataFram
                         temp_df = fetcher._clean_news_dataframe(temp_df)
                         
                         # Re-calculate sentiment
-                        temp_df = analyzer.analyze_news_sentiment(temp_df)
+                        temp_df = analyzer.analyze_dataframe(temp_df)
                         
                         st.session_state.news_df = temp_df
                         st.success(f"Ditemukan {len(temp_df)} berita baru!")

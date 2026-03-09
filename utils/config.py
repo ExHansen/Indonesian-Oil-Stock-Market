@@ -20,6 +20,7 @@ load_dotenv(dotenv_path=_ENV_PATH, override=True)
 # 1. KONFIGURASI API KEYS
 # ─────────────────────────────────────────────
 GNEWS_API_KEY = os.getenv("GNEWS_API_KEY", "your_gnews_api_key_here")
+NEWSDATA_API_KEY = os.getenv("NEWSDATA_API_KEY", "")
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "your_gemini_api_key_here")
 GROQ_KEY = os.getenv("GROQ_API_KEY", "your_groq_api_key_here")
 GROQ_API_KEY = GROQ_KEY
@@ -58,6 +59,15 @@ NEWS_QUERIES = [
     "SKK Migas",
     "minyak gas Indonesia",
     "OPEC production cut",
+]
+
+# Query isu global makro & geopolitik yang mempengaruhi migas
+GLOBAL_NEWS_QUERIES = [
+    "oil price war",
+    "middle east conflict oil supply",
+    "OPEC+ production decision",
+    "geopolitical risk energy market",
+    "russia ukraine war oil gas",
 ]
 
 # ─────────────────────────────────────────────────────────────

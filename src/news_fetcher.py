@@ -22,8 +22,10 @@ from typing import List, Optional, Dict
 import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from utils.config import (
-    GNEWS_API_KEY, NEWS_QUERIES, NEWS_LANGUAGE,
-    NEWS_COUNTRY, NEWS_PAGE_SIZE, DATA_DIR
+    GNEWS_API_KEY, NEWSDATA_API_KEY,
+    NEWS_QUERIES, NEWS_LANGUAGE,
+    NEWS_COUNTRY, NEWS_PAGE_SIZE, DATA_DIR,
+    GLOBAL_NEWS_QUERIES,
 )
 from utils.helpers import setup_logger, ensure_dir
 
@@ -32,6 +34,9 @@ logger = setup_logger(__name__)
 # Base URL GNews API
 GNEWS_API_BASE_URL = "https://gnews.io/api/v4/search"
 
+# Base URL NewsData.io API
+NEWSDATA_API_BASE_URL = "https://newsdata.io/api/1/latest"
+
 
 class NewsFetcher:
     """
@@ -39,9 +44,10 @@ class NewsFetcher:
 
     Attributes
     ----------
-    api_key  : str — API key GNews
-    language : str — Bahasa berita ('id', 'en', dll.)
-    country  : str — Negara target berita ('id', 'us', dll.)
+    api_key          : str — API key GNews
+    newsdata_api_key : str — API key NewsData.io (opsional)
+    language         : str — Bahasa berita ('id', 'en', dll.)
+    country          : str — Negara target berita ('id', 'us', dll.)
     """
 
     def __init__(self, api_key: str = GNEWS_API_KEY):
@@ -52,9 +58,10 @@ class NewsFetcher:
         ----------
         api_key : str — API key GNews
         """
-        self.api_key  = api_key
-        self.language = NEWS_LANGUAGE
-        self.country  = NEWS_COUNTRY
+        self.api_key          = api_key
+        self.newsdata_api_key = NEWSDATA_API_KEY
+        self.language         = NEWS_LANGUAGE
+        self.country          = NEWS_COUNTRY
         self._all_articles: List[Dict] = []
 
     # ─────────────────────────────────────────
@@ -130,6 +137,82 @@ class NewsFetcher:
         # Batasi agar tidak lebih dari max_results
         return collected[:max_results]
 
+    def fetch_newsdata_by_query(
+        self,
+        query: str,
+        from_date: Optional[str] = None,
+        to_date: Optional[str] = None,
+        max_results: int = 50,
+    ) -> List[Dict]:
+        """
+        Ambil berita dari NewsData.io sebagai sumber tambahan (global / geopolitik).
+        """
+        if not self.newsdata_api_key:
+            return []
+
+        if from_date is None:
+            from_date = (datetime.today() - timedelta(days=7)).strftime("%Y-%m-%d")
+        if to_date is None:
+            to_date = datetime.today().strftime("%Y-%m-%d")
+
+        collected: List[Dict] = []
+        page_token: Optional[str] = None
+
+        # NewsData.io menggunakan nextPage token untuk pagination
+        while len(collected) < max_results:
+            remaining = max_results - len(collected)
+
+            params = {
+                "apikey":   self.newsdata_api_key,
+                "q":        query,
+                "language": "en,id",
+                "from_date": from_date,
+                "to_date":   to_date,
+                "page":      page_token,
+            }
+
+            # Hapus page key jika None (permintaan pertama)
+            if params["page"] is None:
+                params.pop("page")
+
+            try:
+                response = requests.get(NEWSDATA_API_BASE_URL, params=params, timeout=15)
+                response.raise_for_status()
+                data = response.json()
+
+                if data.get("status") != "success":
+                    logger.warning(f"NewsData.io error untuk query '{query}': {data}")
+                    break
+
+                results = data.get("results", []) or []
+                if not results:
+                    break
+
+                logger.info(f"[NewsData.io] Query '{query}' page token {page_token}: {len(results)} artikel ditemukan")
+
+                # Normalisasi struktur artikel agar mirip dengan GNews
+                for item in results[:remaining]:
+                    article = {
+                        "title":       item.get("title", ""),
+                        "description": item.get("description", "") or item.get("snippet", ""),
+                        "content":     item.get("content", ""),
+                        "url":         item.get("link", ""),
+                        "publishedAt": item.get("pubDate", ""),
+                        "source":      {"name": (item.get("source_id") or item.get("creator") or "NewsData.io")},
+                        "author":      (item.get("creator") or ""),
+                    }
+                    collected.append(article)
+
+                page_token = data.get("nextPage")
+                if not page_token:
+                    break
+
+            except Exception as e:
+                logger.error(f"Gagal mengambil berita NewsData.io untuk '{query}': {e}")
+                break
+
+        return collected[:max_results]
+
     def translate_news(self, articles: List[Dict], target_lang: str = "id") -> List[Dict]:
         """
         Terjemahkan judul dan deskripsi berita menggunakan AI (Gemini/Groq).
@@ -189,6 +272,7 @@ DESKRIPSI: {desc}
         self,
         queries: List[str] = None,
         days_back: int = 30,
+        max_total: int = 200,
     ) -> pd.DataFrame:
         """
         Ambil berita untuk semua query yang dikonfigurasi.
@@ -199,12 +283,37 @@ DESKRIPSI: {desc}
         from_date = (datetime.today() - timedelta(days=days_back)).strftime("%Y-%m-%d")
         to_date   = datetime.today().strftime("%Y-%m-%d")
 
-        all_articles = []
-        for query in queries:
-            articles = self.fetch_by_query(query, from_date=from_date, to_date=to_date, max_results=NEWS_PAGE_SIZE)
-            for article in articles:
-                article["query_used"] = query  # Tambahkan query yang digunakan
-            all_articles.extend(articles)
+        all_articles: List[Dict] = []
+        # Gabungkan query spesifik ticker + query global geopolitik
+        combined_queries = list(dict.fromkeys(list(queries) + GLOBAL_NEWS_QUERIES))
+
+        for query in combined_queries:
+            if len(all_articles) >= max_total:
+                break
+
+            remaining = max_total - len(all_articles)
+
+            # 1) Berita kontekstual dari GNews (biasanya lokal / bahasa Indonesia)
+            gnews_articles = self.fetch_by_query(
+                query,
+                from_date=from_date,
+                to_date=to_date,
+                max_results=min(NEWS_PAGE_SIZE, remaining),
+            )
+
+            # 2) Berita global dari NewsData.io (opsional)
+            newsdata_articles = self.fetch_newsdata_by_query(
+                query,
+                from_date=from_date,
+                to_date=to_date,
+                max_results=remaining,
+            )
+
+            for article in gnews_articles + newsdata_articles:
+                article["query_used"] = query
+                all_articles.append(article)
+                if len(all_articles) >= max_total:
+                    break
 
         if not all_articles:
             logger.warning("Tidak ada artikel yang berhasil diambil.")
@@ -217,6 +326,49 @@ DESKRIPSI: {desc}
         self._save_news_cache(df)
         logger.info(f"Total berita unik: {len(df)} artikel")
         return df
+
+    def fetch_custom_news(
+        self,
+        query: str,
+        days_back: int = 7,
+        max_results: int = 50,
+    ) -> List[Dict]:
+        """
+        Pencarian berita kustom untuk UI:
+        - Kombinasi GNews + NewsData.io
+        - Fokus 7 hari terakhir
+        - Limit total max_results (default 50).
+        """
+        from_date = (datetime.today() - timedelta(days=days_back)).strftime("%Y-%m-%d")
+        to_date   = datetime.today().strftime("%Y-%m-%d")
+
+        collected: List[Dict] = []
+
+        # 1) GNews (biasanya lokal / ID)
+        gnews_articles = self.fetch_by_query(
+            query,
+            from_date=from_date,
+            to_date=to_date,
+            max_results=max_results,
+        )
+        collected.extend(gnews_articles)
+
+        # 2) NewsData.io (global, en/id) jika masih kurang
+        remaining = max_results - len(collected)
+        if remaining > 0:
+            newsdata_articles = self.fetch_newsdata_by_query(
+                query,
+                from_date=from_date,
+                to_date=to_date,
+                max_results=remaining,
+            )
+            collected.extend(newsdata_articles)
+
+        # Tandai query_used untuk konsistensi downstream
+        for a in collected:
+            a.setdefault("query_used", query)
+
+        return collected[:max_results]
 
     # ─────────────────────────────────────────
     # TRANSFORMASI DATA
