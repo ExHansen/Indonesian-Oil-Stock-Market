@@ -75,34 +75,60 @@ class NewsFetcher:
         if to_date is None:
             to_date = datetime.today().strftime("%Y-%m-%d")
 
-        params = {
-            "q":        query,
-            "lang":     self.language,
-            "country":  self.country,
-            "max":      min(max_results, 100),
-            "apikey":   self.api_key,
-        }
-        
-        # Format ISO 8601 untuk GNews
-        params["from"] = f"{from_date}T00:00:00Z"
-        params["to"] = f"{to_date}T23:59:59Z"
+        # Kita akan lakukan pagination manual sampai dapat >= max_results
+        # atau API tidak lagi mengembalikan artikel baru.
+        collected: List[Dict] = []
+        page = 1
+        page_size = min(NEWS_PAGE_SIZE, 100)  # batas dari GNews
 
-        try:
-            response = requests.get(GNEWS_API_BASE_URL, params=params, timeout=15)
-            response.raise_for_status()
-            data = response.json()
+        while len(collected) < max_results:
+            remaining = max_results - len(collected)
+            current_max = min(page_size, remaining)
 
-            if "errors" in data:
-                logger.warning(f"GNews API error untuk query '{query}': {data.get('errors')}")
-                return []
+            params = {
+                "q":        query,
+                "lang":     self.language,
+                "country":  self.country,
+                "max":      current_max,
+                "page":     page,
+                "apikey":   self.api_key,
+            }
 
-            articles = data.get("articles", [])
-            logger.info(f"Query '{query}': {len(articles)} artikel ditemukan")
-            return articles
+            # Format ISO 8601 untuk GNews
+            params["from"] = f"{from_date}T00:00:00Z"
+            params["to"] = f"{to_date}T23:59:59Z"
 
-        except Exception as e:
-            logger.error(f"Gagal mengambil berita untuk '{query}': {e}")
-            return []
+            try:
+                response = requests.get(GNEWS_API_BASE_URL, params=params, timeout=15)
+                response.raise_for_status()
+                data = response.json()
+
+                if "errors" in data:
+                    logger.warning(f"GNews API error untuk query '{query}' (page {page}): {data.get('errors')}")
+                    break
+
+                articles = data.get("articles", []) or []
+                if not articles:
+                    # Tidak ada artikel lagi di halaman berikutnya
+                    break
+
+                logger.info(f"Query '{query}' page {page}: {len(articles)} artikel ditemukan")
+                collected.extend(articles)
+
+                # Kalau API punya batas hard (misal free plan),
+                # biasanya dia akan berhenti mengembalikan artikel baru di page tertentu.
+                if len(articles) < current_max:
+                    # Kemungkinan besar sudah tidak ada artikel lagi.
+                    break
+
+                page += 1
+
+            except Exception as e:
+                logger.error(f"Gagal mengambil berita untuk '{query}' page {page}: {e}")
+                break
+
+        # Batasi agar tidak lebih dari max_results
+        return collected[:max_results]
 
     def translate_news(self, articles: List[Dict], target_lang: str = "id") -> List[Dict]:
         """
