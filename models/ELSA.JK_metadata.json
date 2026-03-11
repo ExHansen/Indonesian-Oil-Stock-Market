@@ -1,0 +1,23 @@
+{
+  "ticker": "ELSA.JK",
+  "feature_names": [
+    "Open",
+    "High",
+    "Low",
+    "Volume",
+    "daily_return",
+    "ma_7",
+    "ma_30",
+    "rolling_volatility",
+    "momentum",
+    "sentiment_score"
+  ],
+  "train_size": 2374,
+  "test_size": 594,
+  "saved_at": "2026-03-10T20:39:34.185967",
+  "models": [
+    "LinearRegression",
+    "RandomForest",
+    "GradientBoosting"
+  ]
+}
