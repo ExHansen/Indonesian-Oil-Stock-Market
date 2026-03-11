@@ -12,9 +12,9 @@
     "momentum",
     "sentiment_score"
   ],
-  "train_size": 2374,
+  "train_size": 2375,
   "test_size": 594,
-  "saved_at": "2026-03-07T15:09:53.424763",
+  "saved_at": "2026-03-10T21:21:11.463954",
   "models": [
     "LinearRegression",
     "RandomForest",

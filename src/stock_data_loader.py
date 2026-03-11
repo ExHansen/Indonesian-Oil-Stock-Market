@@ -33,71 +33,41 @@ logger = setup_logger(__name__)
 
 
 class StockDataLoader:
-    """
-    Kelas untuk mengambil dan mengelola data historis saham.
-
-    Attributes
-    ----------
-    ticker     : str          — Kode saham (e.g., 'XOM')
-    start_date : str          — Tanggal mulai ('YYYY-MM-DD')
-    end_date   : str          — Tanggal akhir ('YYYY-MM-DD')
-    interval   : str          — Interval data (e.g., '1d')
-    data       : pd.DataFrame — Data saham hasil pengambilan
-    """
-
     def __init__(
         self,
         ticker: str,
         start_date: str = START_DATE,
-        end_date: str = END_DATE,
+        end_date: Optional[str] = None, # Ubah jadi None secara default
         interval: str = DATA_INTERVAL,
     ):
-        """
-        Inisialisasi StockDataLoader.
-
-        Parameters
-        ----------
-        ticker     : str — Kode ticker saham
-        start_date : str — Tanggal awal historis
-        end_date   : str — Tanggal akhir historis
-        interval   : str — Interval data ('1d', '1wk', '1mo')
-        """
         self.ticker     = ticker.upper()
         self.start_date = start_date
-        self.end_date   = end_date
+        
+        # JIKA end_date tidak diisi, otomatis pakai TANGGAL HARI INI
+        if end_date is None or end_date == END_DATE: 
+            self.end_date = datetime.now().strftime('%Y-%m-%d')
+        else:
+            self.end_date = end_date
+            
         self.interval   = interval
         self.data: Optional[pd.DataFrame] = None
         self._cache_path = os.path.join(DATA_DIR, f"{self.ticker}_historical.csv")
 
-    # ─────────────────────────────────────────
-    # PENGAMBILAN DATA UTAMA
-    # ─────────────────────────────────────────
     def fetch(self, use_cache: bool = True) -> pd.DataFrame:
-        """
-        Ambil data historis saham dari Yahoo Finance atau cache lokal.
-
-        Parameters
-        ----------
-        use_cache : bool — Gunakan data cache jika tersedia (default: True)
-
-        Returns
-        -------
-        pd.DataFrame — DataFrame berisi data OHLCV saham
-        """
-        # Coba muat dari cache terlebih dahulu
+        # Paksa ambil data baru jika use_cache=False (dipicu tombol refresh)
         if use_cache:
             cached = load_dataframe(self._cache_path)
             if cached is not None and not cached.empty:
-                # Periksa apakah cache sudah up-to-date (data hari ini sudah ada)
                 last_cached_date = pd.to_datetime(cached.index[-1]).date()
                 today = datetime.now().date()
-                # Jika data lebih dari 1 hari stale, paksa download ulang
+                
+                # PERBAIKAN: Hanya pakai cache jika data terakhir adalah HARI INI 
+                # DAN bursa sudah tutup (misal jam 18:00 ke atas)
+                # Untuk amannya, kita paksa refresh jika use_cache=False dari luar
                 if last_cached_date >= today:
-                    logger.info(f"[{self.ticker}] Cache up-to-date ({last_cached_date}). Menggunakan cache.")
+                    logger.info(f"[{self.ticker}] Cache up-to-date. Menggunakan cache.")
                     self.data = cached
                     return self.data
-                else:
-                    logger.info(f"[{self.ticker}] Cache kadaluarsa ({last_cached_date}). Download data terbaru...")
 
         # Ambil data dari Yahoo Finance
         logger.info(f"[{self.ticker}] Mengambil data dari Yahoo Finance ...")

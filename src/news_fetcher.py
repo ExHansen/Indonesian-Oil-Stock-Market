@@ -14,28 +14,33 @@ Penulis: Skripsi D3 Sistem Informasi
 """
 
 import os
-import requests
-import pandas as pd
-from datetime import datetime, timedelta
-from typing import List, Optional, Dict
-
 import sys
+from datetime import datetime, timedelta
+from typing import Dict, List, Optional
+
+import pandas as pd
+import requests
+
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from utils.config import (
-    GNEWS_API_KEY, NEWSDATA_API_KEY,
-    NEWS_QUERIES, NEWS_LANGUAGE,
-    NEWS_COUNTRY, NEWS_PAGE_SIZE, DATA_DIR,
+    DATA_DIR,
     GLOBAL_NEWS_QUERIES,
+    GNEWS_API_KEY,
+    NEWS_COUNTRY,
+    NEWS_LANGUAGE,
+    NEWS_PAGE_SIZE,
+    NEWS_QUERIES,
+    NEWSDATA_API_KEY,
 )
-from utils.helpers import setup_logger, ensure_dir
+from utils.helpers import ensure_dir, setup_logger
 
 logger = setup_logger(__name__)
 
 # Base URL GNews API
 GNEWS_API_BASE_URL = "https://gnews.io/api/v4/search"
 
-# Base URL NewsData.io API
-NEWSDATA_API_BASE_URL = "https://newsdata.io/api/1/latest"
+# Base URL NewsData.io API (endpoint /market khusus berita keuangan & saham)
+NEWSDATA_API_BASE_URL = "https://newsdata.io/api/1/market"
 
 
 class NewsFetcher:
@@ -58,10 +63,10 @@ class NewsFetcher:
         ----------
         api_key : str — API key GNews
         """
-        self.api_key          = api_key
+        self.api_key = api_key
         self.newsdata_api_key = NEWSDATA_API_KEY
-        self.language         = NEWS_LANGUAGE
-        self.country          = NEWS_COUNTRY
+        self.language = NEWS_LANGUAGE
+        self.country = NEWS_COUNTRY
         self._all_articles: List[Dict] = []
 
     # ─────────────────────────────────────────
@@ -93,12 +98,12 @@ class NewsFetcher:
             current_max = min(page_size, remaining)
 
             params = {
-                "q":        query,
-                "lang":     self.language,
-                "country":  self.country,
-                "max":      current_max,
-                "page":     page,
-                "apikey":   self.api_key,
+                "q": query,
+                "lang": self.language,
+                "country": self.country,
+                "max": current_max,
+                "page": page,
+                "apikey": self.api_key,
             }
 
             # Format ISO 8601 untuk GNews
@@ -111,7 +116,9 @@ class NewsFetcher:
                 data = response.json()
 
                 if "errors" in data:
-                    logger.warning(f"GNews API error untuk query '{query}' (page {page}): {data.get('errors')}")
+                    logger.warning(
+                        f"GNews API error untuk query '{query}' (page {page}): {data.get('errors')}"
+                    )
                     break
 
                 articles = data.get("articles", []) or []
@@ -119,7 +126,9 @@ class NewsFetcher:
                     # Tidak ada artikel lagi di halaman berikutnya
                     break
 
-                logger.info(f"Query '{query}' page {page}: {len(articles)} artikel ditemukan")
+                logger.info(
+                    f"Query '{query}' page {page}: {len(articles)} artikel ditemukan"
+                )
                 collected.extend(articles)
 
                 # Kalau API punya batas hard (misal free plan),
@@ -145,38 +154,40 @@ class NewsFetcher:
         max_results: int = 50,
     ) -> List[Dict]:
         """
-        Ambil berita dari NewsData.io sebagai sumber tambahan (global / geopolitik).
+        Ambil berita pasar/keuangan dari NewsData.io endpoint /market.
+
+        Catatan: endpoint /market hanya mendukung berita real-time 48 jam
+        terakhir dan tidak menerima parameter from_date / to_date.
+        Parameter from_date & to_date di signature ini diabaikan — dipertahankan
+        agar signature tetap kompatibel dengan pemanggil yang sudah ada.
         """
         if not self.newsdata_api_key:
             return []
 
-        if from_date is None:
-            from_date = (datetime.today() - timedelta(days=7)).strftime("%Y-%m-%d")
-        if to_date is None:
-            to_date = datetime.today().strftime("%Y-%m-%d")
+        # Jumlah artikel per request: free plan max 10, paid max 50
+        page_size = min(max_results, 10)
 
         collected: List[Dict] = []
         page_token: Optional[str] = None
 
         # NewsData.io menggunakan nextPage token untuk pagination
         while len(collected) < max_results:
-            remaining = max_results - len(collected)
-
             params = {
-                "apikey":   self.newsdata_api_key,
-                "q":        query,
+                "apikey": self.newsdata_api_key,
+                "q": query,
                 "language": "en,id",
-                "from_date": from_date,
-                "to_date":   to_date,
-                "page":      page_token,
+                "sort": "pubdatedesc",
+                "size": page_size,
             }
 
-            # Hapus page key jika None (permintaan pertama)
-            if params["page"] is None:
-                params.pop("page")
+            # Tambahkan page token untuk halaman berikutnya
+            if page_token is not None:
+                params["page"] = page_token
 
             try:
-                response = requests.get(NEWSDATA_API_BASE_URL, params=params, timeout=15)
+                response = requests.get(
+                    NEWSDATA_API_BASE_URL, params=params, timeout=15
+                )
                 response.raise_for_status()
                 data = response.json()
 
@@ -188,18 +199,27 @@ class NewsFetcher:
                 if not results:
                     break
 
-                logger.info(f"[NewsData.io] Query '{query}' page token {page_token}: {len(results)} artikel ditemukan")
+                logger.info(
+                    f"[NewsData.io] Query '{query}' page token {page_token}: {len(results)} artikel ditemukan"
+                )
 
                 # Normalisasi struktur artikel agar mirip dengan GNews
-                for item in results[:remaining]:
+                for item in results:
                     article = {
-                        "title":       item.get("title", ""),
-                        "description": item.get("description", "") or item.get("snippet", ""),
-                        "content":     item.get("content", ""),
-                        "url":         item.get("link", ""),
+                        "title": item.get("title", ""),
+                        "description": item.get("description", "")
+                        or item.get("snippet", ""),
+                        "content": item.get("content", ""),
+                        "url": item.get("link", ""),
                         "publishedAt": item.get("pubDate", ""),
-                        "source":      {"name": (item.get("source_id") or item.get("creator") or "NewsData.io")},
-                        "author":      (item.get("creator") or ""),
+                        "source": {
+                            "name": (
+                                item.get("source_id")
+                                or item.get("creator")
+                                or "NewsData.io"
+                            )
+                        },
+                        "author": (item.get("creator") or ""),
                     }
                     collected.append(article)
 
@@ -213,26 +233,28 @@ class NewsFetcher:
 
         return collected[:max_results]
 
-    def translate_news(self, articles: List[Dict], target_lang: str = "id") -> List[Dict]:
+    def translate_news(
+        self, articles: List[Dict], target_lang: str = "id"
+    ) -> List[Dict]:
         """
         Terjemahkan judul dan deskripsi berita menggunakan AI (Gemini/Groq).
         Hanya menerjemahkan jika teks mengandung banyak karakter non-Indonesia (deteksi sederhana).
         """
         if not articles:
             return []
-            
+
         from ai.ai_engine import StockAIAnalyzerEngine
         # Gunakan client AI yang sudah ada (default gemini)
         # Note: Ini memanggil LLM per batch berita untuk efisiensi
-        
+
         engine_type = os.getenv("AI_ENGINE", "gemini")
         analyzer = StockAIAnalyzerEngine("AUTO", engine_type)
-        
+
         translated_articles = []
-        for article in articles[:10]: # Limit 10 untuk kecepatan transalte
+        for article in articles[:10]:  # Limit 10 untuk kecepatan transalte
             title = article.get("title", "")
             desc = article.get("description", "")
-            
+
             # Prompt sederhana untuk translate
             prompt = f"""
 Terjemahkan teks berita saham berikut ke Bahasa Indonesia yang natural.
@@ -241,11 +263,13 @@ Cukup berikan hasilnya saja tanpa komentar tambahan.
 JUDUL: {title}
 DESKRIPSI: {desc}
             """.strip()
-            
+
             try:
                 # Kita gunakan LLM langsung untuk translate singkat
-                translated_text = analyzer.llm.generate(prompt, "Kamu adalah penerjemah berita keuangan profesional.")
-                
+                translated_text = analyzer.llm.generate(
+                    prompt, "Kamu adalah penerjemah berita keuangan profesional."
+                )
+
                 # Parsing sederhana (asumsi AI memberikan format yang bersih)
                 if "JUDUL:" in translated_text and "DESKRIPSI:" in translated_text:
                     parts = translated_text.split("DESKRIPSI:")
@@ -255,15 +279,15 @@ DESKRIPSI: {desc}
                     # Jika format tidak sesuai, gunakan seluruh hasil sebagai judul baru (deskrpsi kosongkan)
                     new_title = translated_text.strip()
                     new_desc = desc
-                
+
                 article["title_original"] = title
                 article["title"] = new_title
                 article["description"] = new_desc
             except Exception as e:
                 logger.warning(f"Gagal menerjemahkan berita: {e}")
-            
+
             translated_articles.append(article)
-            
+
         # Tambahkan sisa artikel tanpa translate jika > 10
         translated_articles.extend(articles[10:])
         return translated_articles
@@ -281,7 +305,7 @@ DESKRIPSI: {desc}
             queries = NEWS_QUERIES
 
         from_date = (datetime.today() - timedelta(days=days_back)).strftime("%Y-%m-%d")
-        to_date   = datetime.today().strftime("%Y-%m-%d")
+        to_date = datetime.today().strftime("%Y-%m-%d")
 
         all_articles: List[Dict] = []
         # Gabungkan query spesifik ticker + query global geopolitik
@@ -340,7 +364,7 @@ DESKRIPSI: {desc}
         - Limit total max_results (default 50).
         """
         from_date = (datetime.today() - timedelta(days=days_back)).strftime("%Y-%m-%d")
-        to_date   = datetime.today().strftime("%Y-%m-%d")
+        to_date = datetime.today().strftime("%Y-%m-%d")
 
         collected: List[Dict] = []
 
@@ -377,22 +401,26 @@ DESKRIPSI: {desc}
         """Konversi list artikel ke DataFrame terstruktur."""
         rows = []
         for article in articles:
-            rows.append({
-                "title":        article.get("title", ""),
-                "description":  article.get("description", ""),
-                "content":      article.get("content", ""),
-                "url":          article.get("url", ""),
-                "published_at": article.get("publishedAt", ""),
-                "source_name":  article.get("source", {}).get("name", ""),
-                "author":       article.get("author", ""),
-                "query_used":   article.get("query_used", ""),
-            })
+            rows.append(
+                {
+                    "title": article.get("title", ""),
+                    "description": article.get("description", ""),
+                    "content": article.get("content", ""),
+                    "url": article.get("url", ""),
+                    "published_at": article.get("publishedAt", ""),
+                    "source_name": article.get("source", {}).get("name", ""),
+                    "author": article.get("author", ""),
+                    "query_used": article.get("query_used", ""),
+                }
+            )
 
         df = pd.DataFrame(rows)
 
         # Parse tanggal publikasi
         if "published_at" in df.columns:
-            df["published_at"] = pd.to_datetime(df["published_at"], errors="coerce", utc=True)
+            df["published_at"] = pd.to_datetime(
+                df["published_at"], errors="coerce", utc=True
+            )
             df["published_at"] = df["published_at"].dt.tz_localize(None)
             df["published_date"] = df["published_at"].dt.date
 
@@ -439,13 +467,25 @@ def generate_sample_news(n: int = 50) -> pd.DataFrame:
 
     templates = [
         ("Harga Minyak Dunia Melonjak, Saham MEDC dan ELSA Ikut Terbang", "positive"),
-        ("Produksi Migas Kuartal Ini Menurun, Emiten Energi Terkena Dampak", "negative"),
-        ("SKK Migas Targetkan Peningkatan Lifting Minyak Nasional Tahun Ini", "positive"),
+        (
+            "Produksi Migas Kuartal Ini Menurun, Emiten Energi Terkena Dampak",
+            "negative",
+        ),
+        (
+            "SKK Migas Targetkan Peningkatan Lifting Minyak Nasional Tahun Ini",
+            "positive",
+        ),
         ("Pertamina Temukan Cadangan Gas Baru di Blok Mahakam", "positive"),
         ("Fluktuasi Harga Minyak Mentah Bikin Investor Migas Waspada", "neutral"),
         ("MedcoEnergi (MEDC) Siap Ekspansi Sumur Baru, Optimis Laba Naik", "positive"),
-        ("Shell Setujui Penjualan Aset Kilang Pertrokimia Sejalan Transisi Energi", "neutral"),
-        ("Perusahaan Gas Negara (PGAS) Perkuat Jaringan Distribusi Gas Bumi", "positive"),
+        (
+            "Shell Setujui Penjualan Aset Kilang Pertrokimia Sejalan Transisi Energi",
+            "neutral",
+        ),
+        (
+            "Perusahaan Gas Negara (PGAS) Perkuat Jaringan Distribusi Gas Bumi",
+            "positive",
+        ),
         ("Ketidakpastian Global Bayangi Sektor Migas Domestik", "negative"),
         ("Elnusa (ELSA) Raih Kontrak Baru Jasa Pengeboran Lepas Pantai", "positive"),
     ]
@@ -458,15 +498,25 @@ def generate_sample_news(n: int = 50) -> pd.DataFrame:
         title, _ = template
         pub_date = base_date - timedelta(days=random.randint(0, 30))
 
-        rows.append({
-            "title":        title + f" (Berita Simulasi #{i+1})",
-            "description":  f"Analisis detail mengenai: {title.lower()}",
-            "published_at": pub_date,
-            "published_date": pub_date.date(),
-            "source_name":  random.choice(["CNBC Indonesia", "Bisnis.com", "Kontan", "DetikFinance", "Kompas.com"]),
-            "url":          f"https://example.com/berita/{i+1}",
-            "query_used":   random.choice(NEWS_QUERIES),
-        })
+        rows.append(
+            {
+                "title": title + f" (Berita Simulasi #{i + 1})",
+                "description": f"Analisis detail mengenai: {title.lower()}",
+                "published_at": pub_date,
+                "published_date": pub_date.date(),
+                "source_name": random.choice(
+                    [
+                        "CNBC Indonesia",
+                        "Bisnis.com",
+                        "Kontan",
+                        "DetikFinance",
+                        "Kompas.com",
+                    ]
+                ),
+                "url": f"https://example.com/berita/{i + 1}",
+                "query_used": random.choice(NEWS_QUERIES),
+            }
+        )
 
     return pd.DataFrame(rows)
 
@@ -486,7 +536,11 @@ if __name__ == "__main__":
 
     print("\n=== SAMPLE BERITA ===")
     if not df.empty and "title" in df.columns:
-        print(df[["title", "published_date", "source_name"]].head(5).to_string(index=False))
+        print(
+            df[["title", "published_date", "source_name"]]
+            .head(5)
+            .to_string(index=False)
+        )
         print(f"\nTotal: {len(df)} artikel")
     else:
         print("Data berita kosong.")
