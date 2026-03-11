@@ -4,12 +4,16 @@ predictor.py
 Modul prediksi harga saham menggunakan model yang sudah dilatih.
 Menyatukan pipeline lengkap: load data → feature engineering → prediksi.
 
+Includes:
+- StockPredictor: End-to-end prediction pipeline
+- HybridPredictor: Ensemble LSTM + ML models dengan weighted average
+
 Penulis: Skripsi D3 Sistem Informasi
 """
 
 import os
 import sys
-from typing import Dict, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -17,10 +21,26 @@ import pandas as pd
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from src.evaluate_model import ModelEvaluator
 from src.train_model import ModelTrainer
-from utils.config import DATA_DIR, FEATURE_COLUMNS, MODELS_DIR, TARGET_COLUMN
+from utils.config import (
+    DATA_DIR,
+    FEATURE_COLUMNS,
+    HYBRID_WEIGHT_MODE,
+    HYBRID_WEIGHTS,
+    MODELS_DIR,
+    TARGET_COLUMN,
+)
 from utils.helpers import setup_logger
 
 logger = setup_logger(__name__)
+
+# Try import LSTM (optional)
+try:
+    from src.lstm_model import LSTMStockPredictor
+
+    LSTM_AVAILABLE = True
+except ImportError:
+    LSTM_AVAILABLE = False
+    logger.warning("LSTM tidak tersedia. TensorFlow belum terinstall.")
 
 
 class StockPredictor:
@@ -320,3 +340,395 @@ class StockPredictor:
     def results(self) -> Dict:
         """Kembalikan hasil pipeline terakhir."""
         return self._results
+
+
+# ═════════════════════════════════════════════════════════════════
+# HYBRID ENSEMBLE PREDICTOR
+# ═════════════════════════════════════════════════════════════════
+class HybridPredictor:
+    """
+    Hybrid Ensemble Predictor — Menggabungkan prediksi dari:
+    - LSTM (Deep Learning, temporal pattern)
+    - Gradient Boosting (Non-linear ML)
+    - Random Forest (Robust ensemble)
+    - Linear Regression (Baseline)
+
+    Metode: Weighted Average
+    Bobot dapat di-set manual atau auto-tuned berdasarkan inverse MAE.
+
+    Attributes
+    ----------
+    ticker         : str — Kode ticker saham
+    models         : dict — Dictionary model yang sudah dilatih
+    lstm_model     : LSTMStockPredictor — Model LSTM
+    weights        : dict — Bobot untuk weighted average
+    weight_mode    : str — "manual" atau "auto"
+    """
+
+    def __init__(
+        self,
+        ticker: str = "MEDC.JK",
+        weights: Optional[Dict[str, float]] = None,
+        weight_mode: str = HYBRID_WEIGHT_MODE,
+    ):
+        """
+        Inisialisasi HybridPredictor.
+
+        Parameters
+        ----------
+        ticker      : str — Kode ticker saham
+        weights     : dict — Custom weights (opsional, default: HYBRID_WEIGHTS dari config)
+        weight_mode : str — "manual" atau "auto"
+        """
+        self.ticker = ticker.upper()
+        self.models: Dict = {}
+        self.lstm_model: Optional[LSTMStockPredictor] = None
+        self.weights = weights or HYBRID_WEIGHTS.copy()
+        self.weight_mode = weight_mode
+        self.model_metrics: Dict = {}
+
+        logger.info(f"HybridPredictor diinisialisasi — Ticker: {self.ticker}")
+
+    # ─────────────────────────────────────────────────────────────
+    # LOAD MODELS
+    # ─────────────────────────────────────────────────────────────
+    def load_models(self) -> None:
+        """
+        Muat semua model yang tersedia untuk ticker ini.
+
+        Model ML (sklearn) dimuat dari .pkl
+        Model LSTM dimuat dari .keras
+        """
+        logger.info(f"Memuat model untuk {self.ticker} ...")
+
+        # Load ML models (sklearn)
+        for model_name in ["LinearRegression", "RandomForest", "GradientBoosting"]:
+            try:
+                model = ModelTrainer.load_model(self.ticker, model_name)
+                self.models[model_name] = model
+                logger.info(f"✓ {model_name} dimuat.")
+            except FileNotFoundError:
+                logger.warning(f"Model {model_name} tidak ditemukan.")
+
+        # Load LSTM model
+        if LSTM_AVAILABLE:
+            try:
+                lstm = LSTMStockPredictor(ticker=self.ticker)
+                lstm.load_model(self.ticker)
+                self.lstm_model = lstm
+                self.models["LSTM"] = lstm
+                logger.info(f"✓ LSTM dimuat.")
+            except FileNotFoundError:
+                logger.warning(f"Model LSTM tidak ditemukan untuk {self.ticker}.")
+        else:
+            logger.warning("LSTM tidak tersedia (TensorFlow tidak terinstall).")
+
+        logger.info(f"Total model dimuat: {len(self.models)}")
+
+    # ─────────────────────────────────────────────────────────────
+    # AUTO-TUNE WEIGHTS
+    # ─────────────────────────────────────────────────────────────
+    def auto_tune_weights(
+        self, y_true: np.ndarray, predictions: Dict[str, np.ndarray]
+    ) -> Dict[str, float]:
+        """
+        Hitung bobot optimal berdasarkan inverse MAE.
+
+        Model dengan MAE lebih kecil mendapat bobot lebih besar.
+
+        Parameters
+        ----------
+        y_true      : np.ndarray — Nilai aktual
+        predictions : dict — {model_name: y_pred_array}
+
+        Returns
+        -------
+        dict — {model_name: weight}
+        """
+        from sklearn.metrics import mean_absolute_error
+
+        logger.info("Auto-tuning bobot berdasarkan MAE ...")
+
+        mae_scores = {}
+        for model_name, y_pred in predictions.items():
+            mae = mean_absolute_error(y_true, y_pred)
+            mae_scores[model_name] = mae
+            logger.info(f"  {model_name}: MAE = {mae:.4f}")
+
+        # Inverse MAE (model bagus = MAE kecil = bobot besar)
+        inverse_mae = {name: 1.0 / mae for name, mae in mae_scores.items()}
+        total_inverse = sum(inverse_mae.values())
+
+        # Normalisasi agar total = 1.0
+        weights = {name: inv / total_inverse for name, inv in inverse_mae.items()}
+
+        logger.info("Bobot hasil auto-tuning:")
+        for name, weight in weights.items():
+            logger.info(f"  {name}: {weight:.4f}")
+
+        self.weights = weights
+        self.weight_mode = "auto"
+        return weights
+
+    # ─────────────────────────────────────────────────────────────
+    # PREDICT HYBRID
+    # ─────────────────────────────────────────────────────────────
+    def predict_hybrid(
+        self, X: pd.DataFrame, feature_df: Optional[pd.DataFrame] = None
+    ) -> Dict:
+        """
+        Prediksi menggunakan hybrid ensemble.
+
+        Parameters
+        ----------
+        X          : pd.DataFrame — Fitur untuk ML models (tabular)
+        feature_df : pd.DataFrame — Full dataset untuk LSTM (dengan sequence)
+
+        Returns
+        -------
+        dict — {
+            'hybrid_prediction': float,
+            'individual_predictions': dict,
+            'contributions': dict (bobot × prediksi),
+            'weights_used': dict,
+        }
+        """
+        if not self.models:
+            raise RuntimeError(
+                "Model belum dimuat. Panggil load_models() terlebih dahulu."
+            )
+
+        individual_predictions = {}
+        available_models = []
+
+        # Prediksi ML models (sklearn)
+        for model_name in ["LinearRegression", "RandomForest", "GradientBoosting"]:
+            if model_name in self.models:
+                model = self.models[model_name]
+                X_filled = X.fillna(0)
+                pred = float(model.predict(X_filled)[0])
+                individual_predictions[model_name] = pred
+                available_models.append(model_name)
+
+        # Prediksi LSTM
+        if "LSTM" in self.models and feature_df is not None:
+            try:
+                lstm_pred = self.lstm_model.predict_next(feature_df, n_steps=1)[0]
+                individual_predictions["LSTM"] = float(lstm_pred)
+                available_models.append("LSTM")
+            except Exception as e:
+                logger.warning(f"LSTM prediction gagal: {e}")
+
+        if not individual_predictions:
+            raise RuntimeError("Tidak ada model yang berhasil melakukan prediksi!")
+
+        # Filter bobot hanya untuk model yang tersedia
+        active_weights = {
+            name: self.weights.get(name, 0)
+            for name in available_models
+            if name in self.weights
+        }
+
+        # Normalisasi bobot agar total = 1.0
+        total_weight = sum(active_weights.values())
+        if total_weight == 0:
+            # Fallback: bobot sama rata
+            active_weights = {
+                name: 1.0 / len(available_models) for name in available_models
+            }
+            total_weight = 1.0
+
+        normalized_weights = {
+            name: w / total_weight for name, w in active_weights.items()
+        }
+
+        # Hitung weighted average
+        hybrid_pred = sum(
+            individual_predictions[name] * normalized_weights.get(name, 0)
+            for name in available_models
+        )
+
+        # Hitung kontribusi masing-masing model
+        contributions = {
+            name: individual_predictions[name] * normalized_weights.get(name, 0)
+            for name in available_models
+        }
+
+        return {
+            "hybrid_prediction": round(hybrid_pred, 2),
+            "individual_predictions": {
+                k: round(v, 2) for k, v in individual_predictions.items()
+            },
+            "contributions": {k: round(v, 2) for k, v in contributions.items()},
+            "weights_used": {k: round(v, 4) for k, v in normalized_weights.items()},
+            "available_models": available_models,
+        }
+
+    def predict_next_price_hybrid(self, feature_df: pd.DataFrame) -> Dict:
+        """
+        Prediksi harga berikutnya menggunakan hybrid ensemble.
+
+        Parameters
+        ----------
+        feature_df : pd.DataFrame — Dataset fitur terkini
+
+        Returns
+        -------
+        dict — Hasil prediksi hybrid lengkap dengan breakdown
+        """
+        # Ambil fitur untuk ML models
+        available_features = [f for f in FEATURE_COLUMNS if f in feature_df.columns]
+        last_row = feature_df[available_features].iloc[[-1]]
+
+        # Prediksi hybrid
+        result = self.predict_hybrid(X=last_row, feature_df=feature_df)
+
+        # Tambahkan info harga saat ini
+        current_price = float(feature_df["Close"].iloc[-1])
+        predicted_price = result["hybrid_prediction"]
+        change = predicted_price - current_price
+        change_pct = (change / current_price) * 100 if current_price != 0 else 0
+
+        result.update(
+            {
+                "current_price": round(current_price, 2),
+                "change": round(change, 2),
+                "change_pct": round(change_pct, 4),
+                "direction": "📈 Naik" if change > 0 else "📉 Turun",
+            }
+        )
+
+        return result
+
+    # ─────────────────────────────────────────────────────────────
+    # EVALUATE HYBRID
+    # ─────────────────────────────────────────────────────────────
+    def evaluate_hybrid(
+        self, X_test: pd.DataFrame, y_test: np.ndarray, feature_df: pd.DataFrame
+    ) -> Dict:
+        """
+        Evaluasi performa hybrid ensemble pada test set.
+
+        Parameters
+        ----------
+        X_test     : pd.DataFrame — Fitur test set (tabular)
+        y_test     : np.ndarray — Target aktual
+        feature_df : pd.DataFrame — Full dataset untuk LSTM
+
+        Returns
+        -------
+        dict — Metrik evaluasi (MAE, RMSE, R², MAPE)
+        """
+        from sklearn.metrics import (
+            mean_absolute_error,
+            mean_absolute_percentage_error,
+            mean_squared_error,
+            r2_score,
+        )
+
+        logger.info("Evaluasi Hybrid Ensemble pada test set ...")
+
+        # Collect all predictions
+        all_predictions = {name: [] for name in self.models.keys()}
+        hybrid_predictions = []
+
+        for i in range(len(X_test)):
+            # Prediksi per row
+            X_single = X_test.iloc[[i]]
+
+            individual_preds = {}
+
+            # ML models
+            for model_name in ["LinearRegression", "RandomForest", "GradientBoosting"]:
+                if model_name in self.models:
+                    pred = float(self.models[model_name].predict(X_single.fillna(0))[0])
+                    individual_preds[model_name] = pred
+                    all_predictions[model_name].append(pred)
+
+            # LSTM (gunakan sequence dari feature_df)
+            if "LSTM" in self.models:
+                try:
+                    # Ambil sequence sampai index i
+                    test_start_idx = len(feature_df) - len(X_test)
+                    current_idx = test_start_idx + i
+                    lstm_pred = self.lstm_model.predict_next(
+                        feature_df.iloc[: current_idx + 1], n_steps=1
+                    )[0]
+                    individual_preds["LSTM"] = float(lstm_pred)
+                    all_predictions["LSTM"].append(lstm_pred)
+                except Exception as e:
+                    logger.warning(f"LSTM prediction error at index {i}: {e}")
+
+            # Weighted average
+            active_weights = {
+                name: self.weights.get(name, 0)
+                for name in individual_preds.keys()
+                if name in self.weights
+            }
+            total_w = sum(active_weights.values()) or 1.0
+            normalized_w = {name: w / total_w for name, w in active_weights.items()}
+
+            hybrid_pred = sum(
+                individual_preds[name] * normalized_w.get(name, 0)
+                for name in individual_preds.keys()
+            )
+            hybrid_predictions.append(hybrid_pred)
+
+        hybrid_predictions = np.array(hybrid_predictions)
+
+        # Hitung metrik
+        mae = mean_absolute_error(y_test, hybrid_predictions)
+        rmse = np.sqrt(mean_squared_error(y_test, hybrid_predictions))
+        r2 = r2_score(y_test, hybrid_predictions)
+        mape = mean_absolute_percentage_error(y_test, hybrid_predictions) * 100
+
+        metrics = {
+            "mae": mae,
+            "rmse": rmse,
+            "r2": r2,
+            "mape": mape,
+            "y_test": y_test,
+            "y_pred": hybrid_predictions,
+        }
+
+        # Juga evaluasi model individual untuk comparison
+        for model_name, preds in all_predictions.items():
+            if len(preds) == len(y_test):
+                preds_array = np.array(preds)
+                metrics[f"{model_name}_mae"] = mean_absolute_error(y_test, preds_array)
+                metrics[f"{model_name}_r2"] = r2_score(y_test, preds_array)
+
+        logger.info(f"Hybrid Ensemble Metrics:")
+        logger.info(f"  MAE  : {mae:.4f}")
+        logger.info(f"  RMSE : {rmse:.4f}")
+        logger.info(f"  R²   : {r2:.4f}")
+        logger.info(f"  MAPE : {mape:.2f}%")
+
+        return metrics
+
+    # ─────────────────────────────────────────────────────────────
+    # GETTERS
+    # ─────────────────────────────────────────────────────────────
+    def get_weights(self) -> Dict[str, float]:
+        """Kembalikan bobot saat ini."""
+        return self.weights
+
+    def set_weights(self, weights: Dict[str, float]) -> None:
+        """
+        Set bobot manual.
+
+        Parameters
+        ----------
+        weights : dict — {model_name: weight}
+        """
+        # Validasi total bobot = 1.0
+        total = sum(weights.values())
+        if not np.isclose(total, 1.0):
+            logger.warning(
+                f"Total bobot {total:.4f} ≠ 1.0. Akan dinormalisasi otomatis."
+            )
+            weights = {name: w / total for name, w in weights.items()}
+
+        self.weights = weights
+        self.weight_mode = "manual"
+        logger.info(f"Bobot diupdate: {weights}")
